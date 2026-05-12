@@ -86,6 +86,76 @@ func TestGetHardwareReport_NvidiaOnNvidiaVariant(t *testing.T) {
 	}
 }
 
+// TestGetHardwareReport_AuroraVariantCompat pins the Aurora branches of
+// assessVariantCompat (internal/system/hardware.go) — aurora-nvidia and
+// aurora-dx-nvidia must report VariantMatch=true on Nvidia hardware, base and
+// dx aurora must not. Uses inline bootc JSON because no aurora golden file
+// exists yet in testdata/.
+func TestGetHardwareReport_AuroraVariantCompat(t *testing.T) {
+	lspci, err := os.ReadFile("../../testdata/lspci-nnk-nvidia-broadcom.txt")
+	if err != nil {
+		t.Fatalf("missing testdata: %v", err)
+	}
+	cmdline, err := os.ReadFile("../../testdata/cmdline-installed.txt")
+	if err != nil {
+		t.Fatalf("missing testdata: %v", err)
+	}
+
+	bootcStatus := func(imageRef string) []byte {
+		return []byte(`{
+			"status": {
+				"booted": {
+					"image": {
+						"image": {"image": "` + imageRef + `", "transport": "registry"},
+						"imageDigest": "sha256:auroratest"
+					}
+				},
+				"staged": null,
+				"rollback": null
+			}
+		}`)
+	}
+
+	cases := []struct {
+		name        string
+		imageRef    string
+		wantVariant string
+		wantMatch   bool
+	}{
+		{"aurora_base_with_nvidia_mismatches", "ghcr.io/ublue-os/aurora:stable", "aurora", false},
+		{"aurora_dx_with_nvidia_mismatches", "ghcr.io/ublue-os/aurora-dx:stable", "aurora-dx", false},
+		{"aurora_nvidia_matches", "ghcr.io/ublue-os/aurora-nvidia-open:stable", "aurora-nvidia", true},
+		{"aurora_dx_nvidia_matches", "ghcr.io/ublue-os/aurora-dx-nvidia-open:stable", "aurora-dx-nvidia", true},
+	}
+	for _, tc := range cases {
+		t.Run(tc.name, func(t *testing.T) {
+			mock := hardwareMock(lspci, strings.TrimSpace(string(cmdline)),
+				"Dell XPS 15 9510", "10", "3.4.0", bootcStatus(tc.imageRef))
+
+			report, err := system.GetHardwareReport(context.Background(), mock)
+			if err != nil {
+				t.Fatalf("unexpected error: %v", err)
+			}
+			if !report.VariantCompat.NvidiaDetected {
+				t.Error("expected NvidiaDetected=true for Nvidia GPU in lspci output")
+			}
+			if report.VariantCompat.CurrentVariant != tc.wantVariant {
+				t.Errorf("CurrentVariant = %q, want %q", report.VariantCompat.CurrentVariant, tc.wantVariant)
+			}
+			if report.VariantCompat.VariantMatch != tc.wantMatch {
+				t.Errorf("VariantMatch = %v, want %v (recommendation: %q)",
+					report.VariantCompat.VariantMatch, tc.wantMatch, report.VariantCompat.Recommendation)
+			}
+			if !tc.wantMatch && report.VariantCompat.Recommendation == "" {
+				t.Error("expected non-empty Recommendation when VariantMatch=false")
+			}
+			if tc.wantMatch && report.VariantCompat.Recommendation != "" {
+				t.Errorf("expected empty Recommendation when VariantMatch=true, got %q", report.VariantCompat.Recommendation)
+			}
+		})
+	}
+}
+
 func TestGetHardwareReport_BroadcomFlagged(t *testing.T) {
 	lspci, _ := os.ReadFile("../../testdata/lspci-nnk-nvidia-broadcom.txt")
 	bootcBase, _ := os.ReadFile("../../testdata/bootc-status.json")
